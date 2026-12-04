@@ -34,7 +34,7 @@ Le script accepte `ALMANAX_TAURI_SIGNING_KEY` comme chemin vers un fichier de cl
 externe. Il ne contient aucune clé et n’inscrit pas sa valeur dans les journaux.
 
 
-Le package partagé est épinglé à la révision de revue `092485a5a610c41fcaf20c19daba1cf51f44d499` via HTTPS. Pour construire tant que `DofusCompanionUI` reste privé, la CI doit avoir un jeton de lecture inter-dépôts; après sa publication publique, aucun jeton ne sera requis.
+Le package partagé est épinglé à la révision de revue 092485a5a610c41fcaf20c19daba1cf51f44d499. Pour conserver DofusCompanionUI privé, configure le secret Actions DOFUSCOMPANION_UI_READ_TOKEN avec seulement Contents: Read sur ce dépôt.
 
 ## Données
 
