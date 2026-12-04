@@ -1,3 +1,9 @@
+#[derive(serde::Serialize)]
+struct CachedImage {
+    item_id: u32,
+    bytes: Vec<u8>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct SharedSyncLock {
     app: String,
