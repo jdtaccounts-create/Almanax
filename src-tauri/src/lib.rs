@@ -140,6 +140,17 @@ fn read_shared_sync_lock() -> Result<Option<SharedSyncLock>, String> {
 }
 
 #[tauri::command]
+async fn http_get(url: String) -> Result<String, String> {
+    let response = reqwest::get(url)
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?;
+
+    response.text().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let parsed = reqwest::Url::parse(&url).map_err(|error| error.to_string())?;
     if parsed.scheme() != "https"
