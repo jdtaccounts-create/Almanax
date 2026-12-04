@@ -2,12 +2,18 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $keyPath = $env:ALMANAX_TAURI_SIGNING_KEY
-if ([string]::IsNullOrWhiteSpace($keyPath)) {
-  $keyPath = Join-Path $HOME '.tauri\updater-keys\almanax.key'
+$temporaryKeyPath = $null
+$privateKey = $env:TAURI_SIGNING_PRIVATE_KEY
+if (-not [string]::IsNullOrWhiteSpace($privateKey)) {
+  $temporaryKeyPath = Join-Path ([System.IO.Path]::GetTempPath()) "almanax-updater-$([guid]::NewGuid().ToString('N')).key"
+  [System.IO.File]::WriteAllText($temporaryKeyPath, $privateKey, [System.Text.Encoding]::ASCII)
+  $keyPath = $temporaryKeyPath
+} elseif ([string]::IsNullOrWhiteSpace($keyPath)) {
+  throw 'Configure TAURI_SIGNING_PRIVATE_KEY or ALMANAX_TAURI_SIGNING_KEY in a secure signing environment.'
 }
 
 if (-not (Test-Path -LiteralPath $keyPath)) {
-  throw "Cle de signature Almanax introuvable: $keyPath"
+  throw 'Almanax signing key file was not found.'
 }
 
 $password = $env:ALMANAX_TAURI_SIGNING_KEY_PASSWORD
@@ -77,5 +83,8 @@ try {
 } finally {
   $env:Path = $previousPath
   Remove-Item -LiteralPath $configPath -ErrorAction SilentlyContinue
+  if ($temporaryKeyPath) {
+    Remove-Item -LiteralPath $temporaryKeyPath -ErrorAction SilentlyContinue
+  }
   Pop-Location
 }

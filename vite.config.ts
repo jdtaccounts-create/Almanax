@@ -13,11 +13,6 @@ export default defineConfig({
       ignored: ['**/src-tauri/**'],
     },
     proxy: {
-      '/dofusdb-api': {
-        target: 'https://api.dofusdb.fr',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/dofusdb-api/, ''),
-      },
       '/dofusdude-api': {
         target: 'https://api.dofusdu.de',
         changeOrigin: true,

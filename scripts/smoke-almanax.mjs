@@ -1,6 +1,7 @@
 import { chromium } from 'playwright-core'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 
 const edgePath = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const url = process.env.ALMANAX_URL || 'http://127.0.0.1:4175'
@@ -9,21 +10,18 @@ const errors = []
 
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } })
+  const sharedCatalog = JSON.parse(await readFile(new URL('../tests/fixtures/shared-catalog.json', import.meta.url), 'utf8'))
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
   page.on('pageerror', (error) => errors.push(error.message))
   await page.addInitScript(() => {
     const realFetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
       const rawUrl = typeof input === 'string' ? input : input.url
-      const isApiUrl = rawUrl.startsWith('https://api.dofusdb.fr')
-        || rawUrl.startsWith('/dofusdb-api')
-        || rawUrl.startsWith('https://api.dofusdu.de')
+      const isApiUrl = rawUrl.startsWith('https://api.dofusdu.de')
         || rawUrl.startsWith('/dofusdude-api')
       if (!isApiUrl) return realFetch(input, init)
       const url = new URL(rawUrl, window.location.origin)
-      const path = url.pathname
-        .replace(/^\/dofusdb-api/, '')
-        .replace(/^\/dofusdude-api/, '')
+      const path = url.pathname.replace(/^\/dofusdude-api/, '')
       if (path.startsWith('/dofus3/v1/fr/almanax/')) {
         return new Response(JSON.stringify({
           date: '2026-05-14',
@@ -37,19 +35,30 @@ try {
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
-      if (path === '/items' && url.searchParams.get('$limit') === '1') {
-        return new Response(JSON.stringify({ total: 21567, data: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (path === '/recipes' && url.searchParams.get('$limit') === '1') {
-        return new Response(JSON.stringify({ total: 4852, data: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (path === '/items') {
-        return new Response(JSON.stringify({ total: 1, data: [{ id: 18665, name: { fr: 'Bouclier de Bowisse' }, type: { name: { fr: 'Bouclier' }, superType: { name: { fr: 'Bouclier' } } }, img: 'https://api.dofusdb.fr/img/items/82021.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      return new Response(JSON.stringify({ total: 0, data: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      throw new Error(`Unexpected API request: ${url}`)
     }
   })
-  await page.goto(url, { waitUntil: 'networkidle' })
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await page.evaluate((catalog) => new Promise((resolve, reject) => {
+    const request = indexedDB.open('almanax-quasar', 2)
+    request.onupgradeneeded = () => {
+      const database = request.result
+      if (!database.objectStoreNames.contains('json')) database.createObjectStore('json')
+      if (!database.objectStoreNames.contains('images')) database.createObjectStore('images')
+    }
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const database = request.result
+      const transaction = database.transaction('json', 'readwrite')
+      transaction.objectStore('json').put(catalog, 'catalog')
+      transaction.oncomplete = () => {
+        database.close()
+        resolve()
+      }
+      transaction.onerror = () => reject(transaction.error)
+    }
+  }), sharedCatalog)
+  await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.workspace').waitFor()
   const defaultEndDate = await page.locator('.date-field input[type="date"]').nth(1).inputValue()
   const expectedMonthEnd = await page.evaluate(() => {

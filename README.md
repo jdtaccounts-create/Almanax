@@ -2,72 +2,53 @@
 
 Almanax est une application Windows communautaire, gratuite et non officielle pour préparer les offrandes Almanax de DOFUS sur une période donnée.
 
-## Présentation
-
-Almanax récupère les offrandes par date, les agrège sur la période choisie et construit une liste exploitable d'équipements, consommables et ressources. Quand une offrande ou une ressource est craftable, le plan de craft récursif permet de suivre les crafts principaux, les sous-crafts et les ingrédients nécessaires.
-
-L'application utilise une base locale commune pour les items, recettes, panoplies et images utiles. Une fois la synchronisation terminée, les données nécessaires restent disponibles hors ligne.
-
 ## Fonctionnalités
 
-- Chargement des offrandes par jour, période ou mois courant.
-- Calendrier intégré pour choisir les dates.
-- Agrégation exacte des offrandes et des ressources communes.
+- Chargement des offrandes par date depuis l’API publique Dofusdude.
+- Calendrier pour choisir une période et regrouper les offrandes.
 - Séparation par équipements, consommables et ressources.
-- Quantités possédées ajustables au clavier ou à la molette au survol.
-- Cases à cocher synchronisées avec les quantités.
-- Plan de craft récursif avec base à craft, sous-crafts et ingrédients.
-- Tri enrichi des ressources par récoltables, origines de monstres, familles, types et ordre alphabétique.
-- Liens directs vers les fiches DofusDB.
+- Quantités possédées et cases à cocher synchronisées.
+- Plan de craft récursif avec crafts principaux, sous-crafts et ingrédients.
+- Tri des ressources par récoltables, origines de monstres, familles, types et ordre alphabétique.
 - Modes clair et sombre.
-- Synchronisation automatique des données, recettes, panoplies et images utiles.
-- Mises à jour automatiques signées.
+- Installation et mises à jour d’Almanax gérées par DofusCompanion à partir des releases signées.
 
-## Données hors ligne
+## Données partagées
 
-La base locale commune est stockée dans :
+DofusCompanion gère le catalogue commun dans :
 
 ```text
 %LOCALAPPDATA%\DofusCompanionData
 ```
 
-Elle contient le catalogue DofusDB synchronisé, les recettes, les panoplies, les images utiles et les échecs d'images déjà connus. Les images inutiles ou devenues obsolètes sont nettoyées après une synchronisation réussie.
+Almanax lit le catalogue, les recettes, les panoplies et les images depuis ce dossier. Il n’interroge pas DofusDB pour reconstruire ces données et ne les écrit ni ne les nettoie. Si la synchronisation du launcher est en cours, Almanax attend la fin de l’opération. Si le catalogue est absent ou incomplet, lance DofusCompanion; Almanax détectera ensuite le catalogue disponible.
 
-Les offrandes Almanax sont récupérées via l'API publique Dofusdude puis mises en cache localement.
+Les offrandes par date proviennent de Dofusdude. Le fichier `public/data/almanax.json` fournit un cache initial, et l’application conserve localement les résultats par date ainsi que la date de dernière mise à jour. Les préférences, quantités possédées et cases cochées restent propres à Almanax.
 
 ## Télécharger
 
 La dernière version Windows est disponible dans les [releases GitHub](https://github.com/jdtaccounts-create/Almanax/releases/latest).
 
-Fichier recommandé :
+Fichier recommandé : `Almanax_x.x.x_x64-setup.exe` pour l’installation classique Windows.
 
-- `Almanax_x.x.x_x64-setup.exe` pour l'installation classique Windows.
-
-## Désinstallation
-
-La désinstallation Windows retire l'application installée. Le dossier `%LOCALAPPDATA%\DofusCompanionData` n'est pas supprimé automatiquement, car il peut être partagé par plusieurs outils locaux utilisant les mêmes données DOFUS.
-
-Pour tout supprimer après avoir désinstallé les outils concernés, supprimer manuellement :
-
-```text
-%LOCALAPPDATA%\DofusCompanionData
-```
-
-## Développement local
+## Développement
 
 ```powershell
-npm install
-npm run smoke
+npm ci
 npm run build
 npm run dev
 ```
 
-Ouvrir ensuite `http://127.0.0.1:5175`.
+Ouvre ensuite `http://127.0.0.1:5175`.
 
-## Publication
+Le smoke test Playwright utilise Microsoft Edge. Après un build frontend, lance un serveur preview sur le port 4175 dans un terminal, puis `npm run smoke` dans un second terminal. Le test fournit un petit catalogue partagé de fixture et simule les réponses de Dofusdude.
 
-La procédure de build signé et de release est décrite dans [RELEASE.md](RELEASE.md). La clé privée de signature ne doit jamais être affichée ni commitée.
+La compilation Windows sans paquet est vérifiée par `.github/workflows/windows-ci.yml`. La procédure de build signé et de release est décrite dans [RELEASE.md](RELEASE.md). La clé privée de signature doit rester dans un secret GitHub Actions ou un stockage sécurisé de CI; elle ne doit pas être commitée ni affichée.
+
+## Désinstallation
+
+La désinstallation retire l’application installée. `%LOCALAPPDATA%\DofusCompanionData` n’est pas supprimé, car il est partagé avec les autres applications DOFUS.
 
 ## Crédits et droits
 
-Almanax n'est affilié ni à Ankama, ni à DofusDB, ni à Dofusdude. Les crédits détaillés, conditions d'utilisation des données et mentions de droits figurent dans [NOTICE.md](NOTICE.md).
+Almanax n’est affilié ni à Ankama, ni à DofusDB, ni à Dofusdude. Les crédits détaillés et les mentions de droits figurent dans [NOTICE.md](NOTICE.md).

@@ -9,19 +9,15 @@
     "build:signed": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-signed.ps1",
     "preview": "vite preview",
     "smoke": "node scripts/smoke-almanax.mjs",
-    "sync:data": "node scripts/sync-static-data.mjs",
-    "cache:images": "node scripts/cache-useful-images.mjs",
-    "verify:images": "node scripts/verify-useful-images.mjs",
     "release:latest": "node scripts/generate-latest-json.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
     "@quasar/extras": "^1.18.0",
     "@tauri-apps/api": "^2.11.0",
-    "@tauri-apps/plugin-process": "^2.3.1",
-    "@tauri-apps/plugin-updater": "^2.10.1",
     "quasar": "^2.19.3",
-    "vue": "^3.5.12"
+    "vue": "^3.5.12",
+    "@dofus-companion/ui": "file:../DofusCompanionUI-rebuild"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.1",

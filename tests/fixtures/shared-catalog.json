@@ -1,0 +1,57 @@
+{
+  "items": {
+    "18665": {
+      "id": 18665,
+      "name": "Bouclier de Bowisse",
+      "level": 50,
+      "raw_type": "Equipement",
+      "category": "Equipement",
+      "type_name": "Bouclier",
+      "type_id": 82,
+      "item_type_category_id": 1,
+      "item_set_id": null,
+      "slot_positions": [],
+      "effects": [],
+      "possible_effects": [],
+      "criterions": "",
+      "quests_that_use": [],
+      "quests_that_reward": [],
+      "image_url": "",
+      "image_path": ""
+    },
+    "1": {
+      "id": 1,
+      "name": "Bois de frêne",
+      "level": 1,
+      "raw_type": "Ressource",
+      "category": "Ressource",
+      "type_name": "Bois",
+      "type_id": 1,
+      "item_type_category_id": 1,
+      "item_set_id": null,
+      "slot_positions": [],
+      "effects": [],
+      "possible_effects": [],
+      "criterions": "",
+      "quests_that_use": [],
+      "quests_that_reward": [],
+      "image_url": "",
+      "image_path": ""
+    }
+  },
+  "recipes": {
+    "18665": {
+      "result_id": 18665,
+      "ingredient_ids": [1],
+      "quantities": [2]
+    }
+  },
+  "itemSets": {},
+  "metadata": {
+    "shared_sync_state": "complete"
+  },
+  "sortMetadata": {
+    "harvestables": {},
+    "resourceOrigins": {}
+  }
+}
