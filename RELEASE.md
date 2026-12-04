@@ -26,15 +26,17 @@ télécharge et installe Almanax. La configuration `plugins.updater` conserve le
 paramètres de signature et d’empaquetage; l’interface d’Almanax ne vérifie pas
 ce flux.
 
-Le workflow `.github/workflows/windows-ci.yml` construit l’application Windows
-sans générer de paquet signé ni publier une release. Les releases sont publiées
-manuellement.
+Le workflow `.github/workflows/windows-ci.yml` construit un installateur Windows
+de vérification sans clé privée. Le workflow `.github/workflows/release.yml`
+publie l’installateur NSIS signé et `latest.json` lorsqu’un tag `v0.1.21` est
+poussé. Il utilise le secret Actions `TAURI_SIGNING_PRIVATE_KEY` et, si la clé
+est protégée, le secret facultatif `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Le script accepte `ALMANAX_TAURI_SIGNING_KEY` comme chemin vers un fichier de clé
 externe. Il ne contient aucune clé et n’inscrit pas sa valeur dans les journaux.
 
 
-Le package partagé est épinglé à la révision de revue 092485a5a610c41fcaf20c19daba1cf51f44d499. Pour conserver DofusCompanionUI privé, configure le secret Actions DOFUSCOMPANION_UI_READ_TOKEN avec seulement Contents: Read sur ce dépôt.
+Le package partagé est épinglé à la révision de revue 092485a5a610c41fcaf20c19daba1cf51f44d499. Si DofusCompanionUI reste privé, configure le secret Actions DOFUSCOMPANION_UI_READ_TOKEN avec seulement Contents: Read sur ce dépôt; si le dépôt est public, ce secret est inutile.
 
 ## Données
 
