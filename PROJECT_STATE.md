@@ -10,15 +10,15 @@ Le moteur Sync embarqué, sa ressource Windows, les écritures/suppressions d’
 
 Le layout a été reconstruit autour de `DcFrostPanel`, `DcField`, `DcAction`, `DcCompactControl` et `DcScrollArea` (stables selon le package), plus `DcCheckControl` et `DcItemAction` (expérimentaux, créés dans DofusCompanionUI pour ce chantier). Le calendrier, les lignes d’offrandes et le plan de craft restent des compositions Almanax.
 
-La dépendance locale `file:../DofusCompanionUI-rebuild` ne fonctionne que dans ces worktrees. Un clone GitHub ou une CI isolée ne résout pas ce chemin; avant publication, distribuer un commit du package, repinner le manifest/lockfile et faire tourner la CI Windows sur cette référence. Aucun composant expérimental n’est déclaré conforme et aucune occurrence applicative n’est marquée `COVERED`.
+La dépendance UI est maintenant épinglée en HTTPS au commit `092485a5a610c41fcaf20c19daba1cf51f44d499` de la branche de revue DofusCompanionUI; le lockfile ne dépend plus d’un checkout frère. GitHub Actions ne peut pas lire ce dépôt privé sans un jeton de lecture inter-dépôts; après la publication publique prévue, la référence HTTPS sera téléchargeable sans authentification. Aucun composant expérimental n’est déclaré conforme et aucune occurrence applicative n’est marquée `COVERED`.
 
 ## Vérifications et limites
 
 - Build de DofusCompanionUI : **PASS** (`npm run build`, typecheck, bundle Vite et déclarations de types).
 - `npm run build` d’Almanax : **PASS** (Vite; bundle principal 108.88 kB).
 - `rustfmt`, `cargo metadata`, JSON Tauri et `git diff --check` : **PASS**.
-- Build natif Windows / installateur signé : non vérifié dans l’environnement Cloud; la CI Windows n’a pas été exécutée dans cette passe.
+- Build natif Windows / installateur signé : en attente du résultat GitHub Actions; le dépôt partagé reste privé et nécessite un accès inter-dépôts pour cette CI.
 - Revue visuelle humaine : en attente; les nouveaux contrôles restent expérimentaux.
 - Les données d’offrandes et le calendrier n’ont pas été reconstruits ni importés dans le package commun.
 - Aucune suite de tests n’a été exécutée dans cette passe.
-- Aucun commit, push, changement de visibilité, signature ou release effectué.
+- Branche de revue poussée sur le dépôt GitHub existant; aucune visibilité modifiée, aucune signature ou release créée.
