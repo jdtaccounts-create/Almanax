@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   buildCraftPlan,
   CATEGORIES,
-  checkAlmanaxDataStatus,
   defaultPeriod,
   displayDate,
+  hasSharedCatalog,
+  isSharedCatalogAvailable,
   loadAlmanaxData,
   loadCachedEntries,
   refreshAlmanaxEntries,
   selectedApiDates,
-  type AlmanaxSyncProgressEvent,
   type AlmanaxData,
   type CraftLine,
   type CraftPlan,
@@ -18,12 +18,11 @@ import {
 } from './almanaxLogic'
 import { allocateOwned, setCraftLineAllocation, type OwnedQuantities } from './possession'
 import { compareItemIds } from './resourceSort'
+import { DcAction, DcCompactControl, DcField, DcFrostPanel, DcScrollArea } from '@dofus-companion/ui'
+import { DcCheckControl, DcItemAction } from '@dofus-companion/ui/experimental'
 import {
-  acquireSharedSyncLock,
-  heartbeatSharedSyncLock,
   loadCachedImagesForIds,
   readSharedSyncLock,
-  releaseSharedSyncLock,
   type SharedSyncLock,
 } from './almanaxStorage'
 
@@ -37,33 +36,13 @@ type CalendarDay = {
   selected: boolean
   today: boolean
 }
-type AppUpdate = {
-  currentVersion: string
-  version: string
-  date?: string
-  body?: string
-  downloadAndInstall: (onEvent?: (event: DownloadEvent) => void) => Promise<void>
-}
-type DownloadEvent = {
-  event: 'Started' | 'Progress' | 'Finished'
-  data?: {
-    contentLength?: number
-    chunkLength?: number
-  }
-}
-
 const data = ref<AlmanaxData | null>(null)
 const entries = ref<ItemEntry[]>([])
 const loading = ref(true)
 const working = ref(false)
 const status = ref('Chargement des donnees locales...')
-const dataStatusLabel = ref('Donnees locales')
-const updateAvailable = ref(false)
-const appUpdate = shallowRef<AppUpdate | null>(null)
-const showAppUpdatePrompt = ref(false)
-const checkingAppUpdate = ref(false)
-const installingAppUpdate = ref(false)
-const updateProgress = ref('')
+const waitingForCatalog = ref(true)
+const sharedCatalogMessage = ref('Vérification de la base commune...')
 const craftOpen = ref(false)
 const craftPlan = ref<CraftPlan | null>(null)
 const checkedEntries = ref<Set<string>>(new Set())
@@ -76,109 +55,15 @@ const startDate = ref(period.start)
 const endDate = ref(period.end)
 const calendarMonth = ref(startOfMonth(parseIsoDate(period.start)))
 let autoRefreshTimer: number | undefined
+let sharedCatalogPollTimer: number | undefined
 let overflowUpdateFrame: number | undefined
 let wheelQuantityLockUntil = 0
+let catalogCheckRunning = false
+let catalogReady = false
 const WHEEL_QUANTITY_LOCK_MS = 650
 const quantityFormatter = new Intl.NumberFormat('fr-FR')
-const byteFormatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 })
-const FORCE_FULL_SYNC_KEY = 'almanax-force-full-sync'
-const FORCE_FULL_SYNC_PARAM = 'forceFullSync'
-const EXTERNAL_SYNC_IDLE_CONFIRM_MS = 3500
-const ESTIMATED_IMAGE_BYTES = 40 * 1024
-
-type SyncTaskKey = 'items' | 'recipes' | 'itemSets' | 'characteristics' | 'effects' | 'images' | 'statIcons'
-
-interface SyncTaskState {
-  key: SyncTaskKey
-  label: string
-  done: number
-  total: number
-  bytesDone: number
-  bytesTotal?: number
-}
-
-const syncTaskOrder: SyncTaskKey[] = ['items', 'recipes', 'itemSets', 'characteristics', 'effects', 'images', 'statIcons']
-const syncTaskLabels: Record<SyncTaskKey, string> = {
-  items: 'Items',
-  recipes: 'Recettes',
-  itemSets: 'Panoplies',
-  characteristics: 'Stats',
-  effects: 'Effets spéciaux',
-  images: 'Images',
-  statIcons: 'Icônes stats',
-}
-
-function createSyncTasks(): Record<SyncTaskKey, SyncTaskState> {
-  return Object.fromEntries(syncTaskOrder.map((key) => [key, {
-    key,
-    label: syncTaskLabels[key],
-    done: 0,
-    total: 0,
-    bytesDone: 0,
-  }])) as Record<SyncTaskKey, SyncTaskState>
-}
-
-const syncVisible = ref(false)
-const syncExternalWait = ref(false)
-const syncPhase = ref('Vérification des données DofusDB...')
-const syncStartedAt = ref(Date.now())
-const syncUpdatedAt = ref(Date.now())
-const syncMeasuredSpeed = ref(0)
-const syncTasks = ref<Record<SyncTaskKey, SyncTaskState>>(createSyncTasks())
-let syncSpeedSamples: Array<{ at: number; bytesDone: number }> = []
-let syncHideTimer: number | undefined
 
 const selectedDates = computed(() => selectedApiDates(startDate.value, endDate.value))
-const syncRows = computed(() => {
-  const rows = syncTaskOrder.map((key) => syncTasks.value[key])
-  return syncVisible.value ? rows : rows.filter((task) => task.total > 0 || task.done > 0)
-})
-const syncTotals = computed(() => {
-  const rows = syncRows.value
-  const estimatedBytesTotal = rows.reduce((total, task) => total + estimatedTaskBytesTotal(task), 0)
-  return {
-    done: rows.reduce((total, task) => total + task.done, 0),
-    total: rows.reduce((total, task) => total + task.total, 0),
-    bytesDone: rows.reduce((total, task) => total + task.bytesDone, 0),
-    estimatedBytesTotal,
-  }
-})
-const syncPercent = computed(() => {
-  const countPercent = syncTotals.value.total > 0
-    ? Math.min(100, Math.round((syncTotals.value.done / syncTotals.value.total) * 100))
-    : 0
-  if (syncTotals.value.estimatedBytesTotal > 0) {
-    const bytePercent = Math.min(100, Math.round((syncTotals.value.bytesDone / syncTotals.value.estimatedBytesTotal) * 100))
-    return Math.max(bytePercent, countPercent)
-  }
-  return countPercent
-})
-const syncEta = computed(() => {
-  syncUpdatedAt.value
-  if (syncTotals.value.total > 0 && syncTotals.value.done >= syncTotals.value.total) return ''
-  const speed = syncMeasuredSpeed.value
-  const remainingBytes = Math.max(0, syncTotals.value.estimatedBytesTotal - syncTotals.value.bytesDone)
-  if (speed > 0 && remainingBytes > 0) return formatDuration(remainingBytes / speed)
-  const { done, total } = syncTotals.value
-  if (!done || !total || done >= total) return ''
-  const elapsedSeconds = Math.max(1, (Date.now() - syncStartedAt.value) / 1000)
-  return formatDuration((elapsedSeconds / done) * (total - done))
-})
-const syncDownloadDetails = computed(() => {
-  const bytesDone = syncTotals.value.bytesDone
-  const estimatedTotal = syncTotals.value.estimatedBytesTotal
-  const allProcessed = syncTotals.value.total > 0 && syncTotals.value.done >= syncTotals.value.total
-  const remaining = Math.max(0, estimatedTotal - bytesDone)
-  const totalText = estimatedTotal
-    ? `${allProcessed || estimatedTotal <= bytesDone ? '' : '~'}${formatBytes(Math.max(estimatedTotal, bytesDone))}`
-    : 'en estimation'
-  return [
-    { label: 'Total', value: totalText },
-    { label: 'Restant', value: allProcessed ? '0 o' : (estimatedTotal ? `~${formatBytes(remaining)}` : 'en estimation') },
-    { label: 'Vitesse', value: syncMeasuredSpeed.value > 0 ? `${formatBytes(syncMeasuredSpeed.value)}/s` : 'en estimation' },
-    { label: 'Temps restant', value: syncEta.value ? `~${syncEta.value}` : (allProcessed ? '0 s' : 'en estimation') },
-  ]
-})
 
 const groupedEntries = computed(() => {
   const groups = Object.fromEntries(CATEGORIES.map((category) => [category, [] as ItemEntry[]]))
@@ -371,33 +256,6 @@ function categoryProgress(category: string): string {
 
 function formatQuantity(value: number): string {
   return quantityFormatter.format(Math.max(0, Math.floor(Number(value) || 0)))
-}
-
-function formatBytes(value: number): string {
-  const bytes = Math.max(0, Number(value) || 0)
-  if (bytes < 1024) return `${formatQuantity(bytes)} o`
-  const kilobytes = bytes / 1024
-  if (kilobytes < 1024) return `${byteFormatter.format(kilobytes)} Ko`
-  const megabytes = kilobytes / 1024
-  if (megabytes < 1024) return `${byteFormatter.format(megabytes)} Mo`
-  return `${byteFormatter.format(megabytes / 1024)} Go`
-}
-
-function formatDuration(seconds: number): string {
-  const rounded = Math.max(1, Math.round(seconds))
-  const minutes = Math.floor(rounded / 60)
-  const remainingSeconds = rounded % 60
-  if (!minutes) return `${remainingSeconds} s`
-  if (!remainingSeconds) return `${minutes} min`
-  return `${minutes} min ${remainingSeconds} s`
-}
-
-function estimatedTaskBytesTotal(task: SyncTaskState): number {
-  if (task.done > 0 && task.total > 0) {
-    const averageEstimate = (task.bytesDone / task.done) * task.total
-    return Math.max(task.bytesDone, task.bytesTotal || 0, averageEstimate)
-  }
-  return Math.max(task.bytesDone, task.bytesTotal || 0)
 }
 
 function quantityTotalWidth(category: string): string {
@@ -647,97 +505,6 @@ async function openItem(itemId: number): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-async function checkAppUpdate(showPrompt: boolean): Promise<void> {
-  if (!isTauriRuntime() || checkingAppUpdate.value || installingAppUpdate.value) return
-  checkingAppUpdate.value = true
-  updateProgress.value = ''
-  try {
-    const { check } = await import('@tauri-apps/plugin-updater')
-    const update = await check()
-    if (update) {
-      appUpdate.value = update
-      showAppUpdatePrompt.value = true
-      status.value = `Mise a jour ${update.version} disponible`
-      checkingAppUpdate.value = false
-      await installAppUpdate()
-      return
-    }
-    appUpdate.value = null
-    showAppUpdatePrompt.value = false
-    if (!showPrompt) status.value = 'Application deja a jour'
-  } catch (error) {
-    if (!showPrompt) status.value = `Verification maj impossible : ${String(error)}`
-  } finally {
-    checkingAppUpdate.value = false
-  }
-}
-
-async function acquireAppUpdateLock(): Promise<() => void> {
-  let heartbeatTimer: number | undefined
-  while (true) {
-    try {
-      const lockStatus = await acquireSharedSyncLock('Almanax', 'app-update')
-      if (lockStatus.acquired) {
-        heartbeatTimer = window.setInterval(() => {
-          void heartbeatSharedSyncLock('Almanax', 'app-update').catch(() => {})
-        }, 1000)
-        return () => {
-          if (heartbeatTimer) window.clearInterval(heartbeatTimer)
-          void releaseSharedSyncLock().catch(() => {})
-        }
-      }
-      const owner = lockStatus.lock?.app || 'Une autre app'
-      updateProgress.value = `${owner} termine une operation commune. Almanax attend son tour...`
-      await sleep(1500)
-    } catch {
-      // If the shared lock is unavailable, keep the updater usable.
-      return () => {}
-    }
-  }
-}
-
-async function installAppUpdate(): Promise<void> {
-  if (installingAppUpdate.value) return
-  if (!appUpdate.value) {
-    await checkAppUpdate(false)
-    if (!appUpdate.value) return
-  }
-  installingAppUpdate.value = true
-  showAppUpdatePrompt.value = true
-  updateProgress.value = 'Preparation de la mise a jour...'
-  let downloaded = 0
-  let total: number | undefined
-  let releaseAppUpdateLock: (() => void) | null = null
-  try {
-    releaseAppUpdateLock = await acquireAppUpdateLock()
-    updateProgress.value = 'Telechargement de la mise a jour...'
-    await appUpdate.value.downloadAndInstall((event) => {
-      if (event.event === 'Started') {
-        downloaded = 0
-        total = event.data?.contentLength
-        updateProgress.value = total ? `Telechargement : 0/${Math.round(total / 1024 / 1024)} Mo` : 'Telechargement...'
-      } else if (event.event === 'Progress') {
-        downloaded += event.data?.chunkLength || 0
-        updateProgress.value = total
-          ? `Telechargement : ${Math.min(100, Math.round((downloaded / total) * 100))}%`
-          : `Telechargement : ${Math.round(downloaded / 1024 / 1024)} Mo`
-      } else {
-        updateProgress.value = 'Installation terminee, redemarrage...'
-      }
-    })
-    releaseAppUpdateLock()
-    releaseAppUpdateLock = null
-    const { relaunch } = await import('@tauri-apps/plugin-process')
-    await relaunch()
-  } catch (error) {
-    updateProgress.value = `Mise a jour impossible : ${String(error)}`
-    status.value = updateProgress.value
-  } finally {
-    if (releaseAppUpdateLock) releaseAppUpdateLock()
-    installingAppUpdate.value = false
-  }
-}
-
 function loadCached(): void {
   if (!data.value) return
   entries.value = loadCachedEntries(data.value, selectedDates.value)
@@ -760,6 +527,11 @@ function scheduleRefresh(): void {
 
 async function refresh(): Promise<void> {
   if (!data.value) return
+  if (!hasSharedCatalog(data.value)) {
+    waitingForCatalog.value = true
+    sharedCatalogMessage.value = 'La base commune est absente ou incomplète. Lance DofusCompanion pour la synchroniser.'
+    return
+  }
   if (!selectedDates.value.length) {
     status.value = 'Erreur : la date de debut est apres la date de fin'
     return
@@ -784,274 +556,62 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function checkStatus(autoSync = false): Promise<void> {
-  if (!data.value) return
-  try {
-    if (isForceFullSyncRequested()) {
-      await syncData(true)
-      return
-    }
-    const info = await checkAlmanaxDataStatus(data.value)
-    updateAvailable.value = info.needsSync
-    if (info.needsSync) {
-      dataStatusLabel.value = 'Mise a jour disponible'
-      status.value = `Donnees incompletes : ${info.missingLabels.join(', ')}`
-      if (autoSync) {
-        const dataLabels = info.missingLabels.filter((label) => label === 'items' || label === 'recettes' || label === 'panoplies')
-        if (dataLabels.length) await syncData()
-        else if (info.missingLabels.includes('images')) await syncImagesOnly()
-      }
-      return
-    }
-    dataStatusLabel.value = 'Donnees DofusDB a jour'
-    status.value = `Donnees locales a jour : ${info.localItemTotal} items, ${info.localRecipeTotal} recettes`
-  } catch {
-    updateAvailable.value = false
-    dataStatusLabel.value = 'Connexion indisponible'
-    status.value = 'Connexion indisponible : donnees locales conservees'
-  }
-}
-
-function isForceFullSyncRequested(): boolean {
-  try {
-    if (localStorage.getItem(FORCE_FULL_SYNC_KEY) === '1') return true
-  } catch {
-    // Fall back to the URL flag below.
-  }
-  return new URLSearchParams(window.location.search).get(FORCE_FULL_SYNC_PARAM) === '1'
-}
-
-function clearForceFullSyncRequest(): void {
-  try {
-    localStorage.removeItem(FORCE_FULL_SYNC_KEY)
-  } catch {
-    // Best effort only.
-  }
-  const url = new URL(window.location.href)
-  if (url.searchParams.has(FORCE_FULL_SYNC_PARAM)) {
-    url.searchParams.delete(FORCE_FULL_SYNC_PARAM)
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  }
-}
-
-function resetSyncProgress(phase: string): void {
-  if (syncHideTimer) {
-    window.clearTimeout(syncHideTimer)
-    syncHideTimer = undefined
-  }
-  syncTasks.value = createSyncTasks()
-  syncStartedAt.value = Date.now()
-  syncUpdatedAt.value = Date.now()
-  syncMeasuredSpeed.value = 0
-  syncExternalWait.value = false
-  syncSpeedSamples = [{ at: syncStartedAt.value, bytesDone: 0 }]
-  syncPhase.value = phase
-  syncVisible.value = true
-}
-
-function completeSyncProgress(phase: string, hideDelay = 900): void {
-  syncPhase.value = phase
-  syncUpdatedAt.value = Date.now()
-  if (syncHideTimer) window.clearTimeout(syncHideTimer)
-  syncHideTimer = window.setTimeout(() => {
-    syncVisible.value = false
-    syncExternalWait.value = false
-    syncHideTimer = undefined
-  }, hideDelay)
-}
-
-function recordSyncSpeedSample(): void {
-  const now = Date.now()
-  const bytesDone = syncTotals.value.bytesDone
-  syncSpeedSamples.push({ at: now, bytesDone })
-  syncSpeedSamples = syncSpeedSamples.filter((sample) => now - sample.at <= 15_000)
-  const first = syncSpeedSamples[0]
-  const last = syncSpeedSamples[syncSpeedSamples.length - 1]
-  if (!first || !last || last.at <= first.at || last.bytesDone <= first.bytesDone) {
-    syncMeasuredSpeed.value = 0
-    return
-  }
-  syncMeasuredSpeed.value = (last.bytesDone - first.bytesDone) / ((last.at - first.at) / 1000)
-}
-
-function updateSyncTask(key: SyncTaskKey, patch: Partial<Omit<SyncTaskState, 'key' | 'label'>>): void {
-  syncTasks.value = {
-    ...syncTasks.value,
-    [key]: {
-      ...syncTasks.value[key],
-      ...patch,
-    },
-  }
-  syncUpdatedAt.value = Date.now()
-  recordSyncSpeedSample()
-}
-
-function handleSyncProgress(event: AlmanaxSyncProgressEvent | string): void {
-  if (typeof event === 'string') {
-    syncPhase.value = event
-    status.value = event
-    syncUpdatedAt.value = Date.now()
-    return
-  }
-  if (event.kind === 'message') {
-    syncPhase.value = event.message
-    status.value = event.message
-    syncUpdatedAt.value = Date.now()
-    return
-  }
-  if (event.kind === 'images') {
-    updateSyncTask('images', {
-      done: event.done,
-      total: event.total,
-      bytesDone: event.bytesDone,
-      bytesTotal: event.bytesTotal,
-    })
-    status.value = `Images ${formatQuantity(event.done)} / ${formatQuantity(event.total)}`
-    return
-  }
-  if (event.kind === 'statIcons') {
-    updateSyncTask('statIcons', {
-      done: event.done,
-      total: event.total,
-      bytesDone: event.bytesDone,
-      bytesTotal: event.bytesTotal,
-    })
-    status.value = `Icônes stats ${formatQuantity(event.done)} / ${formatQuantity(event.total)}`
-    return
-  }
-  updateSyncTask(event.endpoint, {
-    done: event.done,
-    total: event.total,
-    bytesDone: event.bytesDone,
-  })
-  status.value = `${event.label || syncTaskLabels[event.endpoint]} ${formatQuantity(event.done)} / ${formatQuantity(event.total)}`
-}
-
-function seedSharedSyncStatus(event: any): void {
-  const remote = event.remote || {}
-  if (remote.items?.total) updateSyncTask('items', { done: 0, total: Number(remote.items.total), bytesDone: 0 })
-  if (remote.recipes?.total) updateSyncTask('recipes', { done: 0, total: Number(remote.recipes.total), bytesDone: 0 })
-  if (remote.itemSets?.total) updateSyncTask('itemSets', { done: 0, total: Number(remote.itemSets.total), bytesDone: 0 })
-  if (remote.characteristics?.total) updateSyncTask('characteristics', { done: 0, total: Number(remote.characteristics.total), bytesDone: 0 })
-  if (remote.effects?.total) updateSyncTask('effects', { done: 0, total: Number(remote.effects.total), bytesDone: 0 })
-  if (event.missingImages) {
-    updateSyncTask('images', {
-      done: 0,
-      total: Number(event.missingImages),
-      bytesDone: 0,
-      bytesTotal: Number(event.missingImages) * ESTIMATED_IMAGE_BYTES,
-    })
-  }
-  if (event.missingStatIcons) updateSyncTask('statIcons', { done: 0, total: Number(event.missingStatIcons), bytesDone: 0 })
-  status.value = event.needsSync ? `Mise à jour disponible : ${(event.labels || []).join(', ')}` : 'Base Dofus commune déjà synchronisée'
-}
-
-function handleSharedSyncEnginePayload(payload: string): void {
-  const event = JSON.parse(payload)
-  if (event.kind === 'status') {
-    seedSharedSyncStatus(event)
-    return
-  }
-  if (event.kind === 'complete') {
-    status.value = event.changed ? 'Base Dofus commune synchronisée' : 'Base Dofus commune déjà synchronisée'
-    return
-  }
-  if (event.kind === 'error') {
-    status.value = `Synchronisation impossible : ${event.message}`
-    return
-  }
-  if (event.kind === 'message' || event.kind === 'endpoint' || event.kind === 'images' || event.kind === 'statIcons') {
-    handleSyncProgress(event as AlmanaxSyncProgressEvent)
-  }
-}
-
-async function runSharedSyncEngine(appName: string, force: boolean): Promise<void> {
-  const [{ invoke }, { listen }] = await Promise.all([
-    import('@tauri-apps/api/core'),
-    import('@tauri-apps/api/event'),
-  ])
-  const unlisten = await listen<string>('shared-sync-event', (event) => {
-    try {
-      handleSharedSyncEnginePayload(event.payload)
-    } catch (error) {
-      console.error('[Almanax] shared sync event parse failed', error, event.payload)
-    }
-  })
-  try {
-    await invoke('run_shared_sync_engine', { appName, force })
-  } finally {
-    unlisten()
-  }
-}
-
-async function waitForSyncDialogPaint(): Promise<void> {
-  await nextTick()
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms))
-}
-
 function externalSyncMessage(lock: SharedSyncLock): string {
+  if (lock.phase === 'app-update') {
+    return 'DofusCompanion installe ou met à jour une application. Almanax attend la fin de l’opération.'
+  }
   const phase = lock.phase ? ` (${lock.phase})` : ''
   return `${lock.app} met à jour la base Dofus commune${phase}...`
 }
 
-async function waitForExternalSharedSync(lock: SharedSyncLock): Promise<void> {
-  resetSyncProgress(externalSyncMessage(lock))
-  syncExternalWait.value = true
-  status.value = externalSyncMessage(lock)
-  await waitForSyncDialogPaint()
-  let activeLock: SharedSyncLock | null = lock
-  while (activeLock) {
-    syncPhase.value = externalSyncMessage(activeLock)
-    await sleep(2000)
-    activeLock = await readSharedSyncLock().catch(() => null)
-    if (!activeLock) {
-      syncPhase.value = 'Synchronisation commune presque terminée...'
-      await sleep(EXTERNAL_SYNC_IDLE_CONFIRM_MS)
-      activeLock = await readSharedSyncLock().catch(() => null)
-    }
-  }
-  syncPhase.value = 'Synchronisation commune terminée, vérification locale...'
-  data.value = await loadAlmanaxData()
-  await ensureVisibleCachedImageUrls().catch(() => {})
-}
-
-async function waitForStartupSharedSync(): Promise<boolean> {
-  const lock = await readSharedSyncLock().catch(() => null)
-  if (!lock) return false
-  await waitForExternalSharedSync(lock)
-  completeSyncProgress('Synchronisation commune terminée')
-  return true
-}
-
-async function syncImagesOnly(): Promise<void> {
-  await syncData(false)
-}
-
-async function syncData(forceFullSync = false): Promise<void> {
-  working.value = true
-  resetSyncProgress(forceFullSync ? 'Synchronisation complète forcée...' : 'Synchronisation des données...')
-  status.value = forceFullSync ? 'Synchronisation complète forcée...' : 'Synchronisation des donnees...'
+async function checkSharedCatalog(): Promise<void> {
+  if (catalogCheckRunning || catalogReady) return
+  catalogCheckRunning = true
   try {
-    await waitForSyncDialogPaint()
-    await runSharedSyncEngine('Almanax', forceFullSync)
-    data.value = await loadAlmanaxData()
-    updateAvailable.value = false
-    dataStatusLabel.value = 'Donnees DofusDB a jour'
+    const lock = await readSharedSyncLock().catch(() => null)
+    if (lock) {
+      waitingForCatalog.value = true
+      sharedCatalogMessage.value = externalSyncMessage(lock)
+      return
+    }
+
+    if (!await isSharedCatalogAvailable()) {
+      waitingForCatalog.value = true
+      sharedCatalogMessage.value = 'La base commune est absente ou incomplète. Lance DofusCompanion pour la synchroniser.'
+      return
+    }
+
+    const loaded = await loadAlmanaxData()
+    if (!hasSharedCatalog(loaded)) {
+      waitingForCatalog.value = true
+      sharedCatalogMessage.value = 'La base commune est absente ou incomplète. Lance DofusCompanion pour la synchroniser.'
+      return
+    }
+
+    data.value = loaded
+    catalogReady = true
+    waitingForCatalog.value = false
+    sharedCatalogMessage.value = ''
+    if (sharedCatalogPollTimer) {
+      window.clearInterval(sharedCatalogPollTimer)
+      sharedCatalogPollTimer = undefined
+    }
     loadCached()
+    loading.value = false
     await refresh()
-    if (forceFullSync) clearForceFullSyncRequest()
-    await checkStatus()
-    completeSyncProgress('Synchronisation terminée')
   } catch (error) {
-    status.value = `Erreur synchro : ${String(error)}`
-    completeSyncProgress('Synchronisation impossible, données locales conservées', 1600)
+    waitingForCatalog.value = true
+    sharedCatalogMessage.value = `Lecture de la base commune impossible : ${String(error)}`
   } finally {
-    working.value = false
+    catalogCheckRunning = false
   }
+}
+
+function startSharedCatalogPolling(): void {
+  if (sharedCatalogPollTimer) return
+  sharedCatalogPollTimer = window.setInterval(() => {
+    void checkSharedCatalog()
+  }, 5000)
 }
 
 function setToday(): void {
@@ -1168,240 +728,87 @@ onMounted(async () => {
   const savedTheme = localStorage.getItem('almanax-theme')
   applyTheme(savedTheme === 'light' ? 'light' : 'dark')
   try {
-    const loadedFromSharedSync = await waitForStartupSharedSync()
-    if (!loadedFromSharedSync || !data.value) {
-      data.value = await loadAlmanaxData()
-    }
-    loadCached()
+    await checkSharedCatalog()
     loading.value = false
-    status.value = entries.value.length ? `${formatQuantity(entries.value.length)} offrandes en cache` : 'Aucune offrande en cache'
-    await refresh()
-    await checkStatus(true)
-    await checkAppUpdate(true)
+    if (!catalogReady) startSharedCatalogPolling()
     scheduleScrollableListUpdate()
   } catch (error) {
     loading.value = false
-    dataStatusLabel.value = 'Erreur de chargement'
     status.value = `Erreur chargement : ${String(error)}`
+    sharedCatalogMessage.value = `Lecture de la base commune impossible : ${String(error)}`
     scheduleScrollableListUpdate()
   }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('wheel', handleOwnedInputWheel, { capture: true })
+  if (sharedCatalogPollTimer) window.clearInterval(sharedCatalogPollTimer)
+  if (autoRefreshTimer) window.clearTimeout(autoRefreshTimer)
 })
 </script>
 
 <template>
-  <main class="app-shell" :class="{ 'craft-active': craftOpen && craftPlan }">
-    <section class="workspace">
-      <aside class="period-panel glass-surface">
-        <div class="period-quick-actions">
-          <button type="button" :disabled="working" @click="setToday">Aujourd'hui</button>
-          <button type="button" :disabled="working" @click="resetCurrentMonth">Mois en cours</button>
-        </div>
+  <main class="planner-app" :class="{ 'craft-open': craftOpen && !!craftPlan }">
+    <header class="planner-header">
+      <div class="brand-block"><span class="brand-mark material-icons" aria-hidden="true">wb_sunny</span><div><p class="brand-eyebrow">DOFUS COMPANION</p><h1>Almanax</h1></div></div>
+      <p class="status-line" role="status" aria-live="polite">{{ status }}</p>
+      <nav class="header-actions" aria-label="Actions Almanax">
+        <DcAction variant="text" :disabled="working" @click="setToday"><span class="material-icons" aria-hidden="true">today</span><span>Aujourd’hui</span></DcAction>
+        <DcAction variant="text" :disabled="working" @click="resetCurrentMonth"><span class="material-icons" aria-hidden="true">calendar_month</span><span>Mois en cours</span></DcAction>
+        <DcAction variant="icon" :aria-label="themeMode === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'" :title="themeMode === 'dark' ? 'Mode clair' : 'Mode sombre'" @click="toggleTheme"><span class="material-icons" aria-hidden="true">{{ themeMode === 'dark' ? 'light_mode' : 'dark_mode' }}</span></DcAction>
+      </nav>
+    </header>
 
+    <section v-if="waitingForCatalog" class="status-card" role="status" aria-live="polite"><span class="material-icons" aria-hidden="true">storage</span><div><strong>Base commune nécessaire</strong><p>{{ sharedCatalogMessage }}</p><p>Almanax lit le catalogue et les images gérés par DofusCompanion.</p></div></section>
+
+    <section class="planner-workspace">
+      <DcFrostPanel as="aside" class="workspace-panel calendar-panel" :style="{ '--dc-surface-radius': 'var(--dc-radius-envelope)' }">
+        <header class="panel-heading"><div><p class="section-eyebrow">PÉRIODE</p><h2>Offrandes</h2></div><span class="material-icons calendar-mark" aria-hidden="true">date_range</span></header>
         <div class="date-grid">
-          <label class="date-field">
-            <span>Debut</span>
-            <span class="material-icons">calendar_month</span>
-            <input v-model="startDate" type="date" :disabled="working" />
-          </label>
-          <label class="date-field">
-            <span>Fin</span>
-            <span class="material-icons">calendar_month</span>
-            <input v-model="endDate" type="date" :disabled="working" />
-          </label>
+          <label class="field-label">Début<DcField v-model="startDate" type="date" variant="text" :disabled="working" aria-label="Date de début" /></label>
+          <label class="field-label">Fin<DcField v-model="endDate" type="date" variant="text" :disabled="working" aria-label="Date de fin" /></label>
         </div>
+        <section class="mini-calendar" aria-label="Calendrier de sélection">
+          <header class="calendar-heading"><DcAction aria-label="Mois précédent" title="Mois précédent" @click="shiftCalendarMonth(-1)"><span class="material-icons" aria-hidden="true">chevron_left</span></DcAction><h3>{{ calendarTitle }}</h3><DcAction aria-label="Mois suivant" title="Mois suivant" @click="shiftCalendarMonth(1)"><span class="material-icons" aria-hidden="true">chevron_right</span></DcAction></header>
+          <div class="calendar-weekdays" aria-hidden="true"><span>Lun</span><span>Mar</span><span>Mer</span><span>Jeu</span><span>Ven</span><span>Sam</span><span>Dim</span></div>
+          <div class="calendar-grid"><DcCompactControl v-for="day in calendarDays" :key="day.key" class="calendar-day" :class="{ muted: day.muted }" :aria-label="`${displayDate(day.iso)}${day.today ? ' · aujourd’hui' : ''}${day.inRange ? ' · dans la période' : ''}`" :aria-current="day.today ? 'date' : undefined" :aria-pressed="day.selected" @click="selectCalendarDay(day.iso)">{{ day.label }}</DcCompactControl></div>
+        </section>
+        <p class="calendar-help">Choisis une date, puis une seconde pour définir la période.</p>
+      </DcFrostPanel>
 
-        <div class="mini-calendar">
-          <div class="calendar-head">
-            <button class="calendar-nav" type="button" title="Mois precedent" @click="shiftCalendarMonth(-1)">
-              <span class="material-icons">chevron_left</span>
-            </button>
-            <strong>{{ calendarTitle }}</strong>
-            <button class="calendar-nav" type="button" title="Mois suivant" @click="shiftCalendarMonth(1)">
-              <span class="material-icons">chevron_right</span>
-            </button>
-          </div>
-          <div class="calendar-weekdays">
-            <span>Lun</span><span>Mar</span><span>Mer</span><span>Jeu</span><span>Ven</span><span>Sam</span><span>Dim</span>
-          </div>
-          <div class="calendar-grid">
-            <button
-              v-for="day in calendarDays"
-              :key="day.key"
-              type="button"
-              :class="{ muted: day.muted, range: day.inRange, selected: day.selected, today: day.today }"
-              @click="selectCalendarDay(day.iso)"
-            >
-              {{ day.label }}
-            </button>
-          </div>
-        </div>
-
-        <footer class="period-footer">
-          <button class="icon-action theme-dock" type="button" :title="themeMode === 'dark' ? 'Mode jour' : 'Mode nuit'" @click="toggleTheme">
-            <span class="material-icons">{{ themeMode === 'dark' ? 'light_mode' : 'dark_mode' }}</span>
-          </button>
-        </footer>
-      </aside>
-
-      <section class="board-area">
-        <div class="offering-columns" :aria-hidden="craftOpen && !!craftPlan">
-          <article
-            v-for="category in CATEGORIES"
-            :key="category"
-            class="offering-column glass-surface"
-            :style="{ '--quantity-total-width': quantityTotalWidth(category), '--owned-input-width': quantityInputWidth(category) }"
-          >
-            <header>
-              <h2>{{ categoryTitle(category) }}</h2>
-              <span>{{ categoryProgress(category) }}</span>
-            </header>
-            <div v-if="groupedEntries[category]?.length" class="item-list has-items">
-              <div
-                v-for="entry in groupedEntries[category]"
-                :key="entryKey(entry)"
-                class="item-line"
-                :class="{ done: entryDone(entry), today: isTodayEntry(entry) }"
-              >
-                <input type="checkbox" :checked="entryDone(entry)" @change="setEntryChecked(entry, ($event.target as HTMLInputElement).checked)" />
-                <div class="quantity-control">
-                  <input
-                    class="owned-input"
-                    type="number"
-                    min="0"
-                    :max="entry.quantity"
-                    :value="entryOwned(entry)"
-                    data-wheel-kind="entry"
-                    :data-entry-key="entryKey(entry)"
-                    aria-label="Quantité possédée"
-                    @change="changeEntryOwned(entry, Number(($event.target as HTMLInputElement).value))"
-                  />
-                  <span class="quantity-total">/ {{ formatQuantity(entry.quantity) }}</span>
-                </div>
-                <div class="item-card">
-                  <button class="item-link" type="button" @click="openItem(entry.item_id)">
-                    <img v-if="imageUrl(entry.image_path, entry.item_id)" :src="imageUrl(entry.image_path, entry.item_id)" alt="" />
-                    <span class="item-copy">
-                      <strong>{{ entry.name }}</strong>
-                      <small>{{ shortDisplayDate(entry.date) }} · {{ entrySourceLabel(entry) }}</small>
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div v-else class="empty-state">Aucun item</div>
-          </article>
-        </div>
-
-        <aside class="craft-drawer" :class="{ open: craftOpen && craftPlan }">
-          <button v-if="!craftOpen || !craftPlan" class="craft-rail" type="button" @click="prepareCraftPlan">
-            <span>PLAN<br />CRAFT</span>
-          </button>
-
-          <template v-else>
-            <header class="craft-title">
-              <button class="panel-close" type="button" title="Fermer" @click="craftOpen = false">
-                <span class="material-icons">close</span>
-              </button>
-              <h2>Plan de craft</h2>
-              <span>{{ formatQuantity(craftDoneCount) }}/{{ formatQuantity(craftLines.length) }}</span>
-            </header>
-            <div class="craft-columns">
-              <article
-                v-for="section in craftSections"
-                :key="section.key"
-                class="craft-column"
-                :style="{ '--quantity-total-width': craftQuantityTotalWidth(section.lines), '--owned-input-width': craftQuantityInputWidth(section.lines) }"
-              >
-                <header>
-                  <h3>{{ section.title }}</h3>
-                  <span>{{ formatQuantity(section.lines.filter(craftLineDone).length) }}/{{ formatQuantity(section.lines.length) }}</span>
-                </header>
-                <div v-if="section.lines.length" class="item-list craft-list has-items">
-                  <div
-                    v-for="line in section.lines"
-                    :key="line.line_key"
-                    class="item-line"
-                    :class="{ done: craftLineDone(line) }"
-                    :data-progress="craftLineProgress(line)"
-                    :data-quantity="line.quantity"
-                  >
-                    <input type="checkbox" :checked="craftLineChecked(line)" @change="setCraftChecked(line, ($event.target as HTMLInputElement).checked)" />
-                    <div class="quantity-control">
-                      <input
-                        class="owned-input"
-                        type="number"
-                        min="0"
-                        :max="line.quantity"
-                        :value="craftLineProgress(line)"
-                        data-wheel-kind="craft"
-                        :data-line-key="line.line_key"
-                        aria-label="Quantité validée"
-                        @change="changeCraftOwned(line, Number(($event.target as HTMLInputElement).value))"
-                      />
-                      <span class="quantity-total">/ {{ formatQuantity(line.quantity) }}</span>
-                    </div>
-                    <div class="item-card">
-                      <button class="item-link" type="button" @click="openItem(line.item_id)">
-                        <img v-if="imageUrl(line.image_path, line.item_id)" :src="imageUrl(line.image_path, line.item_id)" alt="" />
-                        <span class="item-copy">
-                          <strong>{{ line.name }}</strong>
-                          <small>{{ line.raw_type }}</small>
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-                <div v-else class="empty-state compact">Aucun item</div>
+      <section class="category-board" aria-label="Offrandes de la période">
+        <header class="board-heading"><div><p class="section-eyebrow">OBJECTIFS</p><h2>Offrandes à récupérer</h2></div><span>{{ formatQuantity(remainingEntries.length) }} restantes</span></header>
+        <div class="category-grid">
+          <DcFrostPanel v-for="category in CATEGORIES" :key="category" as="section" class="category-panel" :style="{ '--quantity-total-width': quantityTotalWidth(category), '--owned-input-width': quantityInputWidth(category), '--dc-surface-radius': 'var(--dc-radius-envelope)' }">
+            <header class="category-heading"><h3>{{ categoryTitle(category) }}</h3><span class="count-badge">{{ categoryProgress(category) }}</span></header>
+            <DcScrollArea v-if="groupedEntries[category]?.length" :label="categoryTitle(category)" :gap="8" class="item-list">
+              <article v-for="entry in groupedEntries[category]" :key="entryKey(entry)" class="item-row" :class="{ done: entryDone(entry), today: isTodayEntry(entry) }">
+                <DcCheckControl :model-value="entryDone(entry)" :disabled="working" :aria-label="`Offrande réalisée : ${entry.name}`" @update:model-value="setEntryChecked(entry, $event)" />
+                <div class="quantity-control"><DcField class="owned-input" type="number" variant="text" min="0" :max="entry.quantity" :model-value="entryOwned(entry)" data-wheel-kind="entry" :data-entry-key="entryKey(entry)" aria-label="Quantité possédée" @change="changeEntryOwned(entry, Number(($event.target as HTMLInputElement).value))" /><span class="quantity-total">/ {{ formatQuantity(entry.quantity) }}</span></div>
+                <DcItemAction class="item-identity" @click="openItem(entry.item_id)"><template #media><img v-if="imageUrl(entry.image_path, entry.item_id)" :src="imageUrl(entry.image_path, entry.item_id)" alt=""><span v-else class="material-icons" aria-hidden="true">inventory_2</span></template>{{ entry.name }}<template #metadata>{{ shortDisplayDate(entry.date) }} · {{ entrySourceLabel(entry) }}</template></DcItemAction>
               </article>
-            </div>
-          </template>
-        </aside>
+            </DcScrollArea>
+            <p v-else class="empty-state">Aucune offrande pour cette catégorie sur la période.</p>
+          </DcFrostPanel>
+        </div>
       </section>
+
+      <DcFrostPanel v-if="craftOpen && craftPlan" as="aside" class="workspace-panel craft-panel" :style="{ '--dc-surface-radius': 'var(--dc-radius-envelope)' }">
+        <header class="panel-heading"><div><p class="section-eyebrow">FABRICATION</p><h2>Plan de craft</h2></div><div class="panel-heading-actions"><span class="count-badge">{{ formatQuantity(craftDoneCount) }}/{{ formatQuantity(craftLines.length) }}</span><DcAction aria-label="Fermer le plan" title="Fermer le plan" @click="craftOpen = false"><span class="material-icons" aria-hidden="true">close</span></DcAction></div></header>
+        <div class="craft-sections">
+          <section v-for="section in craftSections" :key="section.key" class="craft-section" :style="{ '--quantity-total-width': craftQuantityTotalWidth(section.lines), '--owned-input-width': craftQuantityInputWidth(section.lines) }">
+            <header class="category-heading"><h3>{{ section.title }}</h3><span>{{ formatQuantity(section.lines.filter(craftLineDone).length) }}/{{ formatQuantity(section.lines.length) }}</span></header>
+            <DcScrollArea :label="section.title" :gap="8" class="craft-list"><p v-if="!section.lines.length" class="empty-state">Aucun item.</p>
+              <article v-for="line in section.lines" :key="line.line_key" class="craft-row" :class="{ done: craftLineDone(line) }" :data-progress="craftLineProgress(line)" :data-quantity="line.quantity">
+                <DcCheckControl :model-value="craftLineChecked(line)" :aria-label="`Ligne de craft terminée : ${line.name}`" @update:model-value="setCraftChecked(line, $event)" />
+                <div class="quantity-control"><DcField class="owned-input" type="number" variant="text" min="0" :max="line.quantity" :model-value="craftLineProgress(line)" data-wheel-kind="craft" :data-line-key="line.line_key" aria-label="Quantité validée" @change="changeCraftOwned(line, Number(($event.target as HTMLInputElement).value))" /><span class="quantity-total">/ {{ formatQuantity(line.quantity) }}</span></div>
+                <DcItemAction class="item-identity" @click="openItem(line.item_id)"><template #media><img v-if="imageUrl(line.image_path, line.item_id)" :src="imageUrl(line.image_path, line.item_id)" alt=""><span v-else class="material-icons" aria-hidden="true">inventory_2</span></template>{{ line.name }}<template #metadata>{{ line.raw_type }}</template></DcItemAction>
+              </article>
+            </DcScrollArea>
+          </section>
+        </div>
+      </DcFrostPanel>
+      <DcAction v-else class="craft-launch" variant="text" :disabled="!entries.length || working" @click="prepareCraftPlan"><span class="material-icons" aria-hidden="true">construction</span><span>Préparer le craft · {{ formatQuantity(entries.length) }}</span></DcAction>
     </section>
-
-    <div v-if="syncVisible" class="sync-dialog catalog-sync-dialog">
-      <section class="sync-card sync-progress-card glass-surface" role="status" aria-live="polite">
-        <header class="sync-progress-head">
-          <div>
-            <span>Synchronisation des données DofusDB</span>
-            <h2>{{ syncPhase }}</h2>
-          </div>
-          <strong v-if="!syncExternalWait">{{ syncPercent }}%</strong>
-        </header>
-        <template v-if="!syncExternalWait">
-          <div class="sync-progress-track">
-            <span :style="{ width: `${syncPercent}%` }"></span>
-          </div>
-          <div class="sync-progress-rows">
-            <div v-for="task in syncRows" :key="task.key" class="sync-progress-row">
-              <span>{{ task.label }}</span>
-              <strong>{{ formatQuantity(task.done) }} / {{ formatQuantity(task.total) }}</strong>
-            </div>
-          </div>
-          <div class="sync-progress-details" aria-label="Détails du téléchargement">
-            <span v-for="detail in syncDownloadDetails" :key="detail.label">
-              {{ detail.label }} :
-              <strong>{{ detail.value }}</strong>
-            </span>
-          </div>
-        </template>
-        <p v-else>Cette app attend que la synchronisation commune se termine.</p>
-      </section>
-    </div>
-
-    <div v-if="showAppUpdatePrompt && appUpdate && !syncVisible" class="sync-dialog">
-      <section class="sync-card glass-surface" role="dialog" aria-modal="true" aria-labelledby="app-update-title">
-        <h2 id="app-update-title">Mise à jour nécessaire</h2>
-        <p>
-          La version {{ appUpdate.version }} est disponible. Almanax l'installe maintenant,
-          puis redémarre automatiquement.
-        </p>
-        <p v-if="updateProgress" class="update-progress">{{ updateProgress }}</p>
-      </section>
-    </div>
   </main>
 </template>

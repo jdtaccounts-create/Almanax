@@ -1,45 +1,15 @@
 import {
-  loadCachedImageIds,
-  loadCharacteristicIconFiles,
-  loadFailedCachedImages,
   loadSharedCatalog,
-  loadSharedJson,
   loadStoredAlmanaxData,
   saveStoredAlmanaxData,
-  type FailedCachedImage,
 } from './almanaxStorage'
 
-const API_URL = 'https://api.dofusdb.fr'
 const DOFUSDUDE_API_URL = 'https://api.dofusdu.de'
-const DEV_API_PROXY = '/dofusdb-api'
 const DEV_DOFUSDUDE_PROXY = '/dofusdude-api'
-const SHARED_DOFUSDB_CONCURRENCY = 8
 const ALMANAX_ENTRY_CONCURRENCY = 4
-const REQUEST_TIMEOUT_MS = 8_000
-const ESTIMATED_JSON_COMPRESSION_RATIO = 0.16
-const FAILED_IMAGE_RETRY_MS = 24 * 60 * 60 * 1000
-const TRANSIENT_FAILED_IMAGE_RETRY_MS = 15 * 60 * 1000
-const CHARACTERISTIC_ICON_ALIASES: Record<string, string> = {
-  tx_lifePoints: 'tx_health.png',
-  tx_strengthRes: 'tx_res_strength.png',
-  tx_intelligenceRes: 'tx_res_intelligence.png',
-  tx_chanceRes: 'tx_res_chance.png',
-  tx_agilityRes: 'tx_res_agility.png',
-  tx_neutralRes: 'tx_res_neutre.png',
-}
 
 export const CATEGORIES = ['Equipement', 'Consommable', 'Ressource'] as const
 export type Category = typeof CATEGORIES[number]
-
-export type AlmanaxSyncEndpoint = 'items' | 'recipes' | 'itemSets' | 'characteristics'
-
-export type AlmanaxSyncProgressEvent =
-  | { kind: 'endpoint'; endpoint: AlmanaxSyncEndpoint; label: string; done: number; total: number; bytesDone: number }
-  | { kind: 'images'; done: number; total: number; bytesDone: number; bytesTotal?: number }
-  | { kind: 'statIcons'; done: number; total: number; bytesDone: number; bytesTotal?: number }
-  | { kind: 'message'; message: string }
-
-export type AlmanaxSyncProgress = (event: AlmanaxSyncProgressEvent | string) => void
 
 export interface CachedItem {
   id: number
@@ -116,19 +86,6 @@ export interface ItemEffect {
   effectId: number
 }
 
-export interface Characteristic {
-  id: number
-  keyword: string
-  name: string
-  asset: string
-  icon_file: string | null
-  icon_path: string | null
-  visible: boolean
-  order: number
-  category_id: number | null
-  upgradable: boolean
-}
-
 export interface AlmanaxCacheEntry {
   item_id: number
   quantity: number
@@ -170,6 +127,14 @@ interface SharedCatalogData {
   sortMetadata?: SortMetadata
 }
 
+function isCompleteSharedCatalog(shared: SharedCatalogData | null): boolean {
+  return Boolean(
+    shared?.metadata?.shared_sync_state === 'complete'
+    && Object.keys(shared.items || {}).length > 0
+    && Object.keys(shared.recipes || {}).length > 0,
+  )
+}
+
 export interface ItemEntry {
   item_id: number
   quantity: number
@@ -203,66 +168,8 @@ export interface CraftPlan {
   dependencies: Record<string, Record<string, number>>
 }
 
-export interface DatabaseStatus {
-  remoteItemTotal: number
-  localItemTotal: number
-  remoteRecipeTotal: number
-  localRecipeTotal: number
-  remoteItemSetTotal: number
-  localItemSetTotal: number
-  remoteCharacteristicTotal: number
-  localCharacteristicTotal: number
-  missingImageGroups: number
-  missingCharacteristicIcons: number
-  needsSync: boolean
-  missingLabels: string[]
-}
-
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-}
-
-function isRemoteImagePath(path: string | undefined): boolean {
-  return /^https?:\/\//.test(path || '')
-}
-
-function itemImageSource(item: CachedItem): string {
-  if (isRemoteImagePath(item.image_url)) return item.image_url || ''
-  return isRemoteImagePath(item.image_path) ? item.image_path : ''
-}
-
-export function groupMissingImages(data: AlmanaxData, cachedIds: ReadonlySet<number>): Array<[string, CachedItem[]]> {
-  const missingBySource = Object.values(data.items || {}).reduce((groups, item) => {
-    const source = itemImageSource(item)
-    if (!source || cachedIds.has(item.id)) return groups
-    const group = groups.get(source) || []
-    group.push(item)
-    groups.set(source, group)
-    return groups
-  }, new Map<string, CachedItem[]>())
-  return [...missingBySource.entries()]
-}
-
-function failedImageRetryMs(row: FailedCachedImage): number {
-  return /failed to fetch|timeout|network|abort/i.test(row.reason || '')
-    ? TRANSIENT_FAILED_IMAGE_RETRY_MS
-    : FAILED_IMAGE_RETRY_MS
-}
-
-function isRecentFailedImage(row: FailedCachedImage, now = Date.now()): boolean {
-  return now - Date.parse(row.failedAt) < failedImageRetryMs(row)
-}
-
-function recentFailedImageIds(rows: FailedCachedImage[] | null, now = Date.now()): Set<number> {
-  return new Set((rows || [])
-    .filter((row) => isRecentFailedImage(row, now))
-    .map((row) => row.itemId))
-}
-
-function estimatedCompressedJsonBytes(text: string, fallbackBytes?: number | null): number {
-  const knownBytes = Number(fallbackBytes || 0)
-  if (knownBytes > 0) return knownBytes
-  return Math.max(1, Math.round(new Blob([text]).size * ESTIMATED_JSON_COMPRESSION_RATIO))
 }
 
 function browserProxyUrl(url: URL, proxyBase: string): string {
@@ -270,32 +177,6 @@ function browserProxyUrl(url: URL, proxyBase: string): string {
     typeof window !== 'undefined'
     && ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
   return localProxy ? `${proxyBase}${url.pathname}${url.search}` : url.toString()
-}
-
-async function apiGetPayload(path: string, params: Record<string, string | number> = {}): Promise<{ data: any; bytes: number }> {
-  const url = new URL(`${API_URL}${path}`)
-  Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)))
-
-  if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    const text = await invoke<string>('http_get', { url: url.toString() })
-    return { data: JSON.parse(text), bytes: estimatedCompressedJsonBytes(text) }
-  }
-
-  const browserUrl = browserProxyUrl(url, DEV_API_PROXY)
-  const response = await fetch(browserUrl, { cache: 'no-store', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-  if (!response.ok) throw new Error(`DofusDB ${response.status} ${response.statusText}`)
-  const text = await response.text()
-  const headerBytes = Number(response.headers.get('content-length') || 0)
-  const timingEntries = performance
-    .getEntriesByName(browserUrl)
-    .filter((entry): entry is PerformanceResourceTiming => 'encodedBodySize' in entry)
-  const timingBytes = timingEntries.length ? timingEntries[timingEntries.length - 1].encodedBodySize : 0
-  return { data: JSON.parse(text), bytes: estimatedCompressedJsonBytes(text, headerBytes || timingBytes || 0) }
-}
-
-async function apiGet(path: string, params: Record<string, string | number> = {}): Promise<any> {
-  return (await apiGetPayload(path, params)).data
 }
 
 async function dofusdudeGet(path: string, params: Record<string, string | number> = {}): Promise<any> {
@@ -330,146 +211,13 @@ async function mapWithConcurrency<T, R>(items: T[], concurrency: number, worker:
   return results
 }
 
-function localText(raw: any, key: string, fallback: string): string {
-  return raw?.[key]?.fr || raw?.[key]?.en || fallback
-}
-
 function normalizeItemCategory(rawType: string): Category {
   if (rawType === 'Ressource' || rawType === 'Consommable') return rawType
   return 'Equipement'
 }
 
-function extractRawType(rawItem: any): string {
-  return rawItem?.type?.superType?.name?.fr || rawItem?.type?.name?.fr || rawItem?.superType?.name?.fr || 'Equipement'
-}
-
-function isLocalImagePath(path: string | undefined): boolean {
-  return Boolean(path && /^https?:\/\//.test(path))
-}
-
-function normalizeApiItem(rawItem: any, previous?: CachedItem): CachedItem | null {
-  const id = rawItem?.id
-  if (id == null) return null
-  const name = localText(rawItem, 'name', `Item ${id}`)
-  const rawType = extractRawType(rawItem)
-  const imageUrl = rawItem.img || rawItem.image || rawItem.image_url || ''
-  const localImagePath = isLocalImagePath(previous?.image_path)
-    ? previous?.image_path
-    : isLocalImagePath(rawItem.image_path)
-      ? rawItem.image_path
-      : ''
-  return {
-    id: Number(id),
-    name,
-    level: Number.isFinite(Number(rawItem.level)) ? Number(rawItem.level) : null,
-    raw_type: rawType,
-    category: normalizeItemCategory(rawType),
-    type_name: rawItem?.type?.name?.fr || rawItem?.type_name || '',
-    type_id: Number(rawItem?.typeId ?? rawItem?.type?.id) || null,
-    item_type_category_id: Number(rawItem?.type?.categoryId) || null,
-    item_set_id: Number.isFinite(Number(rawItem.itemSetId)) ? Number(rawItem.itemSetId) : null,
-    slot_positions: Array.isArray(rawItem.type?.superType?.positions) ? rawItem.type.superType.positions.map(Number).filter(Number.isFinite) : [],
-    effects: normalizeEffects(rawItem.effects),
-    possible_effects: Array.isArray(rawItem.possibleEffects) ? rawItem.possibleEffects : [],
-    criterions: rawItem.criterions || '',
-    quests_that_use: (rawItem.questsThatUse || rawItem.quests_that_use || []).map(Number),
-    quests_that_reward: (rawItem.questsThatReward || rawItem.quests_that_reward || []).map(Number),
-    image_url: imageUrl,
-    image_path: localImagePath || '',
-  }
-}
-
-function normalizeEffects(rows: any[]): ItemEffect[] {
-  return (Array.isArray(rows) ? rows : []).map((effect) => ({
-    from: Number(effect.from || 0),
-    to: Number(effect.to || 0),
-    characteristic: Number(effect.characteristic ?? -1),
-    category: Number(effect.category ?? -1),
-    elementId: Number(effect.elementId ?? -1),
-    effectId: Number(effect.effectId ?? -1),
-  }))
-}
-
-function characteristicIconFile(asset: string): string | null {
-  if (!asset) return null
-  return CHARACTERISTIC_ICON_ALIASES[asset] || `${asset}.png`
-}
-
 function dofusdudeAlmanaxCache(previous: Partial<AlmanaxData> = {}): Record<string, AlmanaxCacheEntry> {
-  return previous.metadata?.almanax_source === 'dofusdude' ? previous.almanax || {} : {}
-}
-
-async function endpointInfo(path: string): Promise<{ total: number; latestUpdatedAt: string }> {
-  const page = await apiGet(path, { $limit: 1, $skip: 0, '$sort[updatedAt]': -1 })
-  return {
-    total: Number(page.total || 0),
-    latestUpdatedAt: String(page.data?.[0]?.updatedAt || ''),
-  }
-}
-
-function localRemoteMetadata(data: AlmanaxData, sharedCatalog: SharedCatalogData | null, endpoint: 'items' | 'recipes' | 'itemSets' | 'characteristics'): { total: number; latestUpdatedAt: string } {
-  if (data.metadata?.shared_sync_state === 'bootstrap' || sharedCatalog?.metadata?.shared_sync_state === 'bootstrap') {
-    return { total: 0, latestUpdatedAt: '' }
-  }
-  const remote = (data.metadata?.remote || sharedCatalog?.metadata?.remote) as Record<string, { total?: number; latestUpdatedAt?: string }> | undefined
-  const totalKeys = {
-    items: 'item_total',
-    recipes: 'recipe_total',
-    itemSets: 'item_set_total',
-    characteristics: 'characteristic_total',
-  }
-  const fallbackTotals = {
-    items: Object.keys(data.items || sharedCatalog?.items || {}).length,
-    recipes: Object.keys(data.recipes || sharedCatalog?.recipes || {}).length,
-    itemSets: Object.keys(data.itemSets || sharedCatalog?.itemSets || {}).length,
-    characteristics: Number(data.metadata?.characteristic_total || sharedCatalog?.metadata?.characteristic_total || 0),
-  }
-  return {
-    total: Number(remote?.[endpoint]?.total || data.metadata?.[totalKeys[endpoint]] || sharedCatalog?.metadata?.[totalKeys[endpoint]] || 0) || fallbackTotals[endpoint],
-    latestUpdatedAt: String(remote?.[endpoint]?.latestUpdatedAt || ''),
-  }
-}
-
-async function missingCharacteristicIconFiles(): Promise<string[]> {
-  const rawCharacteristics = await fetchPaginated('/characteristics', 150, 'characteristics', 'Stats')
-  const required = [...new Set(rawCharacteristics
-    .map((row) => characteristicIconFile(String(row.asset || '')))
-    .filter((file): file is string => Boolean(file)))]
-  const existing = new Set(await loadCharacteristicIconFiles())
-  const manifest = await loadSharedJson<Array<{ file?: string; missing?: boolean }>>('characteristic-icons').catch(() => null)
-  const knownMissing = new Set((manifest || [])
-    .filter((row) => row.missing && row.file)
-    .map((row) => row.file!))
-  return required.filter((file) => !existing.has(file) && !knownMissing.has(file))
-}
-
-async function fetchPaginated(path: string, limit: number, endpoint: AlmanaxSyncEndpoint, label: string, progress?: AlmanaxSyncProgress): Promise<any[]> {
-  const firstPayload = await apiGetPayload(path, { $limit: limit, $skip: 0 })
-  const firstPage = firstPayload.data
-  const total = Number(firstPage.total || 0)
-  const rows = [...(firstPage.data || [])]
-  const pageLimit = rows.length || Number(firstPage.limit || limit) || limit
-  let bytesDone = firstPayload.bytes
-  progress?.({ kind: 'endpoint', endpoint, label, done: Math.min(rows.length, total), total, bytesDone })
-
-  const skips: number[] = []
-  for (let skip = pageLimit; skip < total; skip += pageLimit) skips.push(skip)
-
-  await mapWithConcurrency(skips, SHARED_DOFUSDB_CONCURRENCY, async (skip) => {
-    const payload = await apiGetPayload(path, { $limit: limit, $skip: skip })
-    const page = payload.data
-    const data = page.data || []
-    rows.push(...data)
-    bytesDone += payload.bytes
-    progress?.({ kind: 'endpoint', endpoint, label, done: Math.min(rows.length, total), total, bytesDone })
-    return data.length
-  })
-
-  if (rows.length !== total) {
-    throw new Error(`${label}: ${rows.length} lignes recues pour ${total} attendues`)
-  }
-
-  return rows
+  return previous.almanax || {}
 }
 
 function apiDate(day: Date): string {
@@ -516,7 +264,6 @@ async function refreshAlmanaxDay(data: AlmanaxData, date: string): Promise<void>
     throw new Error(`Offrande Dofusdude invalide pour ${dofusdudeDate(day)}`)
   }
 
-  await refreshItemDetails(data, [itemId])
   data.almanax[date] = {
     item_id: itemId,
     quantity,
@@ -560,8 +307,8 @@ function makeEntry(data: AlmanaxData, date: string, cached: AlmanaxCacheEntry, o
 }
 
 async function loadBundledAlmanaxData(previous: Partial<AlmanaxData> = {}): Promise<AlmanaxData> {
-  const [metadata, sortMetadata] = await Promise.all([
-    fetch('/data/metadata.json').then((response) => response.json()).catch(() => ({})),
+  const [bundledAlmanax, sortMetadata] = await Promise.all([
+    fetch('/data/almanax.json').then((response) => response.json()).catch(() => ({})) as Promise<Record<string, AlmanaxCacheEntry>>,
     loadSortMetadata(),
   ])
 
@@ -569,20 +316,15 @@ async function loadBundledAlmanaxData(previous: Partial<AlmanaxData> = {}): Prom
     items: {},
     recipes: {},
     itemSets: {},
-    almanax: dofusdudeAlmanaxCache(previous),
-    metadata: { ...metadata, almanax_source: 'dofusdude', shared_sync_state: 'bootstrap' },
+    almanax: { ...bundledAlmanax, ...dofusdudeAlmanaxCache(previous) },
+    metadata: {
+      almanax_source: 'dofusdude',
+      ...(typeof previous.metadata?.last_almanax_sync === 'string'
+        ? { last_almanax_sync: previous.metadata.last_almanax_sync }
+        : {}),
+    },
     ...sortMetadata,
   }
-}
-
-function stripBundledImagePaths<T extends { items?: Record<string, CachedItem> }>(data: T): { data: T; changed: boolean } {
-  let changed = false
-  const items = Object.fromEntries(Object.entries(data.items || {}).map(([id, item]) => {
-    if (!item.image_path || item.image_path.startsWith('http://') || item.image_path.startsWith('https://')) return [id, item]
-    changed = true
-    return [id, { ...item, image_path: '' }]
-  }))
-  return { data: changed ? { ...data, items } : data, changed }
 }
 
 async function loadSortMetadata(): Promise<Pick<AlmanaxData, 'sortMetadata'>> {
@@ -612,7 +354,7 @@ function normalizeSharedItems(items: Record<string, CachedItem> | undefined): Re
 
 function applySharedCatalog(data: AlmanaxData, shared: SharedCatalogData | null): AlmanaxData {
   const items = normalizeSharedItems(shared?.items)
-  if (shared?.metadata?.shared_sync_state !== 'complete' || !items || !shared?.recipes || !Object.keys(shared.recipes).length) return {
+  if (!isCompleteSharedCatalog(shared) || !items || !shared?.recipes) return {
     ...data,
     items: {},
     recipes: {},
@@ -636,42 +378,49 @@ function applySharedCatalog(data: AlmanaxData, shared: SharedCatalogData | null)
   }
 }
 
+export function hasSharedCatalog(data: AlmanaxData | null | undefined): data is AlmanaxData {
+  return Boolean(
+    data
+    && data.metadata?.shared_sync_state === 'complete'
+    && Object.keys(data.items || {}).length > 0
+    && Object.keys(data.recipes || {}).length > 0,
+  )
+}
+
+export async function isSharedCatalogAvailable(): Promise<boolean> {
+  const shared = await loadSharedCatalog<SharedCatalogData>().catch(() => null)
+  return isCompleteSharedCatalog(shared)
+}
+
 export async function loadAlmanaxData(): Promise<AlmanaxData> {
   const stored = await loadStoredAlmanaxData().catch(() => null)
   const sharedCatalog = await loadSharedCatalog<SharedCatalogData>().catch(() => null)
   const sortMetadata = await loadSortMetadata()
-  if (stored) {
-    try {
-      const bundledMetadata = await fetch('/data/metadata.json').then((response) => response.json())
-      const normalizedStored = stripBundledImagePaths(stored)
-      const storedWithDefaults = applySharedCatalog({
-        ...normalizedStored.data,
-        almanax: dofusdudeAlmanaxCache(normalizedStored.data),
-        metadata: normalizedStored.data.metadata || {},
-        ...sortMetadata,
-      }, sharedCatalog)
-      const bundledIsNewer =
-        Number(bundledMetadata.item_total || 0) > Object.keys(storedWithDefaults.items || {}).length
-        || Number(bundledMetadata.recipe_total || 0) > Object.keys(storedWithDefaults.recipes || {}).length
+  const bundled = await loadBundledAlmanaxData(stored || {})
+  const appData: AlmanaxData = {
+    ...bundled,
+    items: {},
+    recipes: {},
+    itemSets: {},
+    almanax: { ...bundled.almanax, ...dofusdudeAlmanaxCache(stored || {}) },
+    metadata: { ...bundled.metadata },
+    ...sortMetadata,
+  }
+  const data = applySharedCatalog(appData, sharedCatalog)
 
-      if (!bundledIsNewer) {
-        if (normalizedStored.changed) void saveStoredAlmanaxData(storedWithDefaults).catch(() => {})
-        return storedWithDefaults
-      }
-      const bundled = stripBundledImagePaths(await loadBundledAlmanaxData(storedWithDefaults)).data
-      return applySharedCatalog(bundled, sharedCatalog)
-    } catch {
-      return applySharedCatalog({
-        ...stored,
-        almanax: dofusdudeAlmanaxCache(stored),
-        metadata: { ...(stored.metadata || {}), almanax_source: 'dofusdude' },
-        ...sortMetadata,
-      }, sharedCatalog)
-    }
+  // Old Almanax versions stored a full copy of the common catalog. Prune that
+  // copy only after DofusCompanion has confirmed its replacement is complete.
+  const hadDuplicateCatalog = Boolean(
+    stored
+    && (Object.keys(stored.items || {}).length > 0
+      || Object.keys(stored.recipes || {}).length > 0
+      || Object.keys(stored.itemSets || {}).length > 0),
+  )
+  if (hasSharedCatalog(data) && (hadDuplicateCatalog || !stored)) {
+    void saveStoredAlmanaxData(data).catch(() => {})
   }
 
-  const bundled = stripBundledImagePaths(await loadBundledAlmanaxData()).data
-  return applySharedCatalog(bundled, sharedCatalog)
+  return data
 }
 
 export function selectedApiDates(start: string, end: string): string[] {
@@ -685,29 +434,11 @@ export function defaultPeriod(): { start: string; end: string } {
 export function loadCachedEntries(data: AlmanaxData, dates: string[]): ItemEntry[] {
   return dates
     .map((date, order) => {
-      const cached = data.almanax[date]
+      const [month, day] = date.split('/')
+      const cached = data.almanax[date] || data.almanax[`${month}/${day}/*`]
       return cached ? makeEntry(data, date, cached, order, true) : null
     })
     .filter((entry): entry is ItemEntry => Boolean(entry))
-}
-
-async function fetchItemById(itemId: number, previous?: CachedItem): Promise<CachedItem | null> {
-  const result = await apiGet('/items', { id: itemId })
-  return normalizeApiItem(result?.data?.[0], previous)
-}
-
-function needsItemDetailRefresh(data: AlmanaxData, itemId: number): boolean {
-  const item = data.items[String(itemId)]
-  return !item || (!item.type_name && (item.raw_type === 'Ressource' || item.raw_type === 'Consommable'))
-}
-
-export async function refreshItemDetails(data: AlmanaxData, itemIds: number[], progress?: (message: string) => void): Promise<void> {
-  const ids = Array.from(new Set(itemIds.filter((itemId) => needsItemDetailRefresh(data, itemId))))
-  await mapWithConcurrency(ids, SHARED_DOFUSDB_CONCURRENCY, async (itemId, index) => {
-    progress?.(`Types ${index + 1}/${ids.length}`)
-    const item = await fetchItemById(itemId, data.items[String(itemId)])
-    if (item) data.items[String(itemId)] = item
-  })
 }
 
 export async function refreshAlmanaxEntries(data: AlmanaxData, dates: string[], progress?: (message: string) => void): Promise<ItemEntry[]> {
@@ -718,43 +449,6 @@ export async function refreshAlmanaxEntries(data: AlmanaxData, dates: string[], 
   data.metadata = { ...data.metadata, last_almanax_sync: new Date().toISOString(), almanax_source: 'dofusdude' }
   await saveStoredAlmanaxData(data)
   return loadCachedEntries(data, dates)
-}
-
-export async function checkAlmanaxDataStatus(data: AlmanaxData): Promise<DatabaseStatus> {
-  const [itemPage, recipePage, itemSetPage, characteristicPage] = await Promise.all([
-    endpointInfo('/items'),
-    endpointInfo('/recipes'),
-    endpointInfo('/item-sets'),
-    endpointInfo('/characteristics'),
-  ])
-  const sharedCatalog = await loadSharedCatalog<SharedCatalogData>().catch(() => null)
-  const localItems = localRemoteMetadata(data, sharedCatalog, 'items')
-  const localRecipes = localRemoteMetadata(data, sharedCatalog, 'recipes')
-  const localItemSets = localRemoteMetadata(data, sharedCatalog, 'itemSets')
-  const localCharacteristics = localRemoteMetadata(data, sharedCatalog, 'characteristics')
-
-  const status = {
-    remoteItemTotal: itemPage.total,
-    localItemTotal: localItems.total,
-    remoteRecipeTotal: recipePage.total,
-    localRecipeTotal: localRecipes.total,
-    remoteItemSetTotal: itemSetPage.total,
-    localItemSetTotal: localItemSets.total,
-    remoteCharacteristicTotal: characteristicPage.total,
-    localCharacteristicTotal: localCharacteristics.total,
-  }
-  const missingLabels: string[] = []
-  if (status.remoteItemTotal !== status.localItemTotal || (itemPage.latestUpdatedAt && itemPage.latestUpdatedAt !== localItems.latestUpdatedAt)) missingLabels.push('items')
-  if (status.remoteRecipeTotal !== status.localRecipeTotal || (recipePage.latestUpdatedAt && recipePage.latestUpdatedAt !== localRecipes.latestUpdatedAt)) missingLabels.push('recettes')
-  if (status.remoteItemSetTotal !== status.localItemSetTotal || (itemSetPage.latestUpdatedAt && itemSetPage.latestUpdatedAt !== localItemSets.latestUpdatedAt)) missingLabels.push('panoplies')
-  if (status.remoteCharacteristicTotal !== status.localCharacteristicTotal || (characteristicPage.latestUpdatedAt && characteristicPage.latestUpdatedAt !== localCharacteristics.latestUpdatedAt)) missingLabels.push('caractéristiques')
-  const cachedIds = new Set(await loadCachedImageIds())
-  const ignoredImageIds = recentFailedImageIds(await loadFailedCachedImages())
-  const missingImageGroups = groupMissingImages(data, new Set([...cachedIds, ...ignoredImageIds])).length
-  if (missingImageGroups > 0) missingLabels.push('images')
-  const missingCharacteristicIcons = await missingCharacteristicIconFiles().then((rows) => rows.length)
-  if (missingCharacteristicIcons > 0) missingLabels.push('icônes de stats')
-  return { ...status, missingImageGroups, missingCharacteristicIcons, missingLabels, needsSync: missingLabels.length > 0 }
 }
 
 function normalizeText(value: string): string {
