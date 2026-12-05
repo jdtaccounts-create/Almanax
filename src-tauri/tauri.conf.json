@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Almanax",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "identifier": "fr.moufle.almanax",
   "build": {
     "frontendDist": "../dist",
@@ -43,7 +43,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRGN0RGMjJBMkI0QUNCNzQKUldSMHkwb3JLdko5VDRZY1FhTGN2bUYxSHJUWllYMU8yQUR3bHZ0cWJWRGxiWXN4OW55dTNjRlkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQyMDJCRDI1RDk0OTIwMTIKUldRU0lFblpKYjBDUWw4clZCYmNsTzNCMVNZWFFmMzE2QXJKMXZtYjBnNFE0Zm5vNnlFUUhpTWkK",
       "endpoints": [
         "https://github.com/jdtaccounts-create/Almanax/releases/latest/download/latest.json"
       ],
